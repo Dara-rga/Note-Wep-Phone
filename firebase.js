@@ -185,8 +185,14 @@ const firebaseConfig = {
                             theme: cloudData.theme || appData.theme,
                             updatedAt: Date.now()
                         };
+                        const localDataBeforeSync = appData;
                         appData = { ...appData, ...mergedData };
-                        localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+                        try {
+                            window.persistLocalData(snap.exists());
+                        } catch (err) {
+                            appData = localDataBeforeSync;
+                            throw err;
+                        }
 
                         const hasLocalRecords = ['tasks', 'plans', 'notes', 'trash'].some((key) =>
                             JSON.stringify(mergedData[key]) !== JSON.stringify(cloudData[key] || [])
@@ -206,6 +212,7 @@ const firebaseConfig = {
                         if (!snap.exists()) return;
                         const r = snap.data();
                         applyingRemote = true;
+                        const localDataBeforeSnapshot = { ...appData };
                         try {
                             if (Array.isArray(r.tasks)) appData.tasks = r.tasks;
                             if (Array.isArray(r.plans)) appData.plans = r.plans;
@@ -213,10 +220,17 @@ const firebaseConfig = {
                             if (Array.isArray(r.trash)) appData.trash = r.trash;
                             if (r.settings) appData.settings = { ...appData.settings, ...r.settings };
                             if (r.theme) appData.theme = r.theme;
-                            localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+                            window.persistLocalData(true);
                             applyTheme();
                             renderAll();
                             setCloudUI('synced', user.email || user.displayName || 'គណនី');
+                        } catch (err) {
+                            Object.assign(appData, localDataBeforeSnapshot);
+                            applyTheme();
+                            renderAll();
+                            console.error('Unable to persist cloud data locally:', err);
+                            setCloudUI('offline');
+                            showToast('មិនអាចរក្សាទុកទិន្នន័យពី cloud ក្នុងឧបករណ៍បានទេ។ ទិន្នន័យចាស់នៅតែមាន។');
                         } finally {
                             applyingRemote = false;
                         }

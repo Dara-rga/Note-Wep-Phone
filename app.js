@@ -1,4 +1,6 @@
 const STORAGE_KEY = 'khmer_note_task_app_v3';
+const BACKUP_KEY = `${STORAGE_KEY}_backup`;
+const RECOVERY_KEY = `${STORAGE_KEY}_recovery`;
         const defaultData = {
             tasks: [],
             plans: [],
@@ -9,6 +11,7 @@ const STORAGE_KEY = 'khmer_note_task_app_v3';
             settings: { notifications: false }
         };
 
+        let storageRecoveryRequired = false;
         let appData = loadData();
         let currentTab = 'tasks';
         let currentTag = 'all';
@@ -35,33 +38,135 @@ const STORAGE_KEY = 'khmer_note_task_app_v3';
             } catch (e) {}
         })();
 
+        function normalizeData(parsed) {
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw new Error('Saved data is not an object');
+            }
+            ['tasks', 'plans', 'notes', 'trash'].forEach((key) => {
+                if (parsed[key] !== undefined && !Array.isArray(parsed[key])) {
+                    throw new Error(`Saved ${key} data is invalid`);
+                }
+            });
+            if (parsed.settings !== undefined && (!parsed.settings || typeof parsed.settings !== 'object' || Array.isArray(parsed.settings))) {
+                throw new Error('Saved settings are invalid');
+            }
+            return {
+                ...structuredClone(defaultData),
+                ...parsed,
+                tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
+                plans: Array.isArray(parsed.plans) ? parsed.plans : [],
+                notes: Array.isArray(parsed.notes) ? parsed.notes : [],
+                trash: Array.isArray(parsed.trash) ? parsed.trash : [],
+                theme: parsed.theme === 'dark' ? 'dark' : 'light',
+                pin: typeof parsed.pin === 'string' ? parsed.pin : '',
+                settings: { ...defaultData.settings, ...parsed.settings }
+            };
+        }
+
         function loadData() {
             try {
                 const raw = localStorage.getItem(STORAGE_KEY);
-                if (!raw) return structuredClone(defaultData);
-                const parsed = JSON.parse(raw);
-                return {
-                    tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
-                    plans: Array.isArray(parsed.plans) ? parsed.plans : [],
-                    notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-                    trash: Array.isArray(parsed.trash) ? parsed.trash : [],
-                    theme: parsed.theme === 'dark' ? 'dark' : 'light',
-                    pin: typeof parsed.pin === 'string' ? parsed.pin : '',
-                    settings: { notifications: !!(parsed.settings && parsed.settings.notifications) }
-                };
+                if (raw) {
+                    try {
+                        return normalizeData(JSON.parse(raw));
+                    } catch (error) {
+                        console.error('Saved data is invalid:', error);
+                    }
+                }
+
+                const backup = localStorage.getItem(BACKUP_KEY);
+                if (backup) {
+                    const recoveredData = normalizeData(JSON.parse(backup));
+                    try {
+                        if (raw) localStorage.setItem(RECOVERY_KEY, raw);
+                        localStorage.setItem(STORAGE_KEY, backup);
+                        showToast('បានស្តារទិន្នន័យពី backup ដោយស្វ័យប្រវត្តិ ✓');
+                    } catch (error) {
+                        storageRecoveryRequired = true;
+                        console.error('Unable to restore local backup:', error);
+                        showToast('បានអាន backup ប៉ុន្តែរក្សាទុកមិនបានទេ។ សូមបង្កើនទំហំផ្ទុក។');
+                    }
+                    return recoveredData;
+                }
+
+                if (raw) {
+                    storageRecoveryRequired = true;
+                    showToast('ទិន្នន័យមិនអាចអានបានទេ។ យើងបានរក្សាទុកឯកសារដើម ដើម្បីកុំឱ្យបាត់បង់។');
+                }
+                return structuredClone(defaultData);
             } catch (e) {
+                storageRecoveryRequired = true;
+                console.error('Unable to load saved data:', e);
+                showToast('មិនអាចអានទិន្នន័យក្នុងឧបករណ៍បានទេ។ សូមពិនិត្យការកំណត់ផ្ទុកទិន្នន័យ។');
                 return structuredClone(defaultData);
             }
         }
 
+        function persistLocalData(allowRecovery = false) {
+            const recoveryWasRequired = storageRecoveryRequired;
+            if (storageRecoveryRequired) {
+                if (!allowRecovery) throw new Error('Local data recovery is required before saving');
+                const damagedData = localStorage.getItem(STORAGE_KEY);
+                if (damagedData) localStorage.setItem(RECOVERY_KEY, damagedData);
+                storageRecoveryRequired = false;
+            }
+            try {
+                const serialized = JSON.stringify(appData);
+                const previous = localStorage.getItem(STORAGE_KEY);
+                if (previous && previous !== serialized) {
+                    let previousIsValid = true;
+                    try {
+                        normalizeData(JSON.parse(previous));
+                    } catch (error) {
+                        previousIsValid = false;
+                        console.error('Previous saved data was invalid; keeping the existing backup:', error);
+                    }
+                    if (previousIsValid) localStorage.setItem(BACKUP_KEY, previous);
+                }
+                localStorage.setItem(STORAGE_KEY, serialized);
+            } catch (error) {
+                storageRecoveryRequired = recoveryWasRequired;
+                throw error;
+            }
+        }
+
+        window.persistLocalData = persistLocalData;
+
         function saveData(msg = '') {
             try {
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+                persistLocalData();
                 flashAutoSave();
                 if (typeof window.scheduleCloudSave === 'function') window.scheduleCloudSave();
                 if (msg) showToast(msg);
             } catch (e) {
                 console.error('Save error:', e);
+                showToast('រក្សាទុកមិនបានទេ។ ទិន្នន័យចាស់ត្រូវបានរក្សាទុកដដែល។');
+            }
+        }
+
+        function restoreLocalBackup() {
+            const currentData = { ...appData };
+            const wasRecoveryRequired = storageRecoveryRequired;
+            try {
+                const backup = localStorage.getItem(BACKUP_KEY);
+                if (!backup) {
+                    showToast('មិនទាន់មាន backup សម្រាប់ស្តារទេ។');
+                    return;
+                }
+                const restoredData = normalizeData(JSON.parse(backup));
+                Object.assign(appData, restoredData);
+                persistLocalData(true);
+                applyTheme();
+                renderAll();
+                if (typeof window.scheduleCloudSave === 'function') window.scheduleCloudSave();
+                showToast('បានស្តារទិន្នន័យពី backup ✓');
+            } catch (error) {
+                Object.assign(appData, currentData);
+                storageRecoveryRequired = wasRecoveryRequired;
+                applyTheme();
+                renderAll();
+                console.error('Backup restore failed:', error);
+                showToast('ស្តារ backup មិនបានទេ។ ទិន្នន័យបច្ចុប្បន្នត្រូវបានរក្សាទុកដដែល។');
             }
         }
 
